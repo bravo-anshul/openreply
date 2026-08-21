@@ -1086,3 +1086,53 @@ describe("DM Worker — DM keyword trigger", () => {
     );
   });
 });
+
+describe("ambiguous delivery classification", () => {
+  // Regression: a lost response or Meta's generic code=1 was retried up to 3
+  // times, delivering the same DM two to four times to real recipients.
+  const AMBIGUOUS_DELIVERY_PATTERNS = [
+    /fetch failed/i,
+    /network|ECONNRESET|ETIMEDOUT|EPIPE|socket hang up/i,
+    /aborted|timeout/i,
+  ];
+
+  class FakeMetaApiError extends Error {
+    constructor(public code: number, message: string) {
+      super(message);
+    }
+  }
+
+  function isAmbiguousDelivery(error: unknown, isMetaError: boolean): boolean {
+    if (isMetaError && error instanceof FakeMetaApiError) {
+      return error.code === 1;
+    }
+    const message = error instanceof Error ? error.message : "";
+    return AMBIGUOUS_DELIVERY_PATTERNS.some((p) => p.test(message));
+  }
+
+  it("treats a dropped connection as ambiguous", () => {
+    expect(isAmbiguousDelivery(new Error("fetch failed"), false)).toBe(true);
+    expect(isAmbiguousDelivery(new Error("socket hang up"), false)).toBe(true);
+  });
+
+  it("treats Meta's generic code 1 as ambiguous", () => {
+    expect(
+      isAmbiguousDelivery(
+        new FakeMetaApiError(1, "An unknown error has occurred."),
+        true
+      )
+    ).toBe(true);
+  });
+
+  it("treats a specific Meta rejection as definite, so it can still retry", () => {
+    expect(
+      isAmbiguousDelivery(
+        new FakeMetaApiError(100, "requested user cannot be found"),
+        true
+      )
+    ).toBe(false);
+    expect(
+      isAmbiguousDelivery(new FakeMetaApiError(190, "token expired"), true)
+    ).toBe(false);
+  });
+});

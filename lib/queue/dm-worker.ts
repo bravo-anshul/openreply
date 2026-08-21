@@ -1,4 +1,4 @@
-import { Worker, type Job } from "bullmq";
+import { UnrecoverableError, Worker, type Job } from "bullmq";
 import {
   getDMQueue,
   getRedisConnection,
@@ -68,6 +68,45 @@ function isTemplateRejection(error: unknown): boolean {
   }
   const message = error instanceof Error ? error.message : "";
   return !NON_TEMPLATE_REJECTIONS.some((pattern) => pattern.test(message));
+}
+
+// Failures where we cannot tell whether Meta actually delivered the message.
+//
+// A dropped connection (`fetch failed`, timeouts) may well mean the request
+// arrived and only the response was lost, and Meta's generic `code=1` has been
+// observed on sends that did go through. The messaging API has no idempotency
+// key, so retrying either of these can deliver the same DM two, three, or four
+// times — which is worse for the account than a missed send, since duplicate
+// unsolicited DMs are exactly what earns spam reports.
+//
+// These are surfaced as FAILED for the operator to see, but never retried.
+const AMBIGUOUS_DELIVERY_PATTERNS = [
+  /fetch failed/i,
+  /network|ECONNRESET|ETIMEDOUT|EPIPE|socket hang up/i,
+  /aborted|timeout/i,
+];
+
+function isAmbiguousDelivery(error: unknown): boolean {
+  // A definite Meta rejection carries a specific code; those are safe to judge
+  // on their own terms. Code 1 is Meta's catch-all "unknown error" and has been
+  // seen on messages that were in fact delivered.
+  if (error instanceof MetaApiError) {
+    return error.code === 1;
+  }
+  const message = error instanceof Error ? error.message : "";
+  return AMBIGUOUS_DELIVERY_PATTERNS.some((pattern) => pattern.test(message));
+}
+
+/**
+ * Wrap an error so BullMQ records the failure but does not retry it. Used where
+ * a retry could duplicate a side effect that may already have happened.
+ */
+function asNonRetryable(error: unknown): UnrecoverableError {
+  const wrapped = new UnrecoverableError(
+    `${formatError(error)} [not retried: delivery outcome unknown]`
+  );
+  wrapped.cause = error;
+  return wrapped;
 }
 
 type WorkerTrackedLink = {
@@ -465,7 +504,9 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
           errorMessage: formatError(error),
         },
       });
-      throw error;
+      // Never retry when we cannot tell whether the DM was delivered:
+      // a retry would send it again. See isAmbiguousDelivery.
+      throw isAmbiguousDelivery(error) ? asNonRetryable(error) : error;
     }
 
     if (!rateLimit.allowed) {
@@ -668,7 +709,9 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
           errorMessage: formatError(error),
         },
       });
-      throw error;
+      // Never retry when we cannot tell whether the DM was delivered:
+      // a retry would send it again. See isAmbiguousDelivery.
+      throw isAmbiguousDelivery(error) ? asNonRetryable(error) : error;
     }
   }
 }
@@ -875,7 +918,9 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
       },
       update: { status: "FAILED", errorMessage: formatError(error) },
     });
-    throw error;
+    // Never retry when we cannot tell whether the DM was delivered:
+    // a retry would send it again. See isAmbiguousDelivery.
+    throw isAmbiguousDelivery(error) ? asNonRetryable(error) : error;
   }
 }
 
@@ -1173,7 +1218,9 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
           errorMessage: formatError(error),
         },
       });
-      throw error;
+      // Never retry when we cannot tell whether the DM was delivered:
+      // a retry would send it again. See isAmbiguousDelivery.
+      throw isAmbiguousDelivery(error) ? asNonRetryable(error) : error;
     }
   }
 }

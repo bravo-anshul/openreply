@@ -12,7 +12,10 @@ export default async function DashboardLayout({
   const session = await auth();
 
   if (!session?.user?.id) {
-    redirect("/login");
+    // The `stale` marker tells the proxy this request carried a session cookie
+    // the server could not verify, so it can clear it instead of bouncing the
+    // request straight back here on the strength of the cookie merely existing.
+    redirect("/login?stale=1");
   }
 
   const workspace = await ensureWorkspaceForUser(

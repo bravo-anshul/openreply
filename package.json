@@ -10,7 +10,8 @@
     "lint": "eslint",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate deploy",
-    "worker": "tsx worker/dm-worker.ts",
+    "worker": "tsx --env-file-if-exists=.env worker/dm-worker.ts",
+    "user:set": "tsx --env-file-if-exists=.env scripts/set-password.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

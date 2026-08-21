@@ -14,8 +14,22 @@ export function requireEnv(name: string): string {
   return readEnv(name);
 }
 
+/**
+ * The publicly reachable origin: what Meta redirects back to, and what tracked
+ * links in DMs point at. Split from NEXTAUTH_URL so the dashboard can be used on
+ * localhost while the public URL stays a tunnel or a deployed domain. Falls back
+ * to NEXTAUTH_URL, which is the right value when they are the same host.
+ */
+export function getPublicBaseUrl(): string {
+  return (
+    process.env.PUBLIC_BASE_URL ??
+    process.env.NEXTAUTH_URL ??
+    "http://localhost:3000"
+  );
+}
+
 export function getBaseUrl(): string {
-  return process.env.NEXTAUTH_URL ?? "http://localhost:3000";
+  return getPublicBaseUrl();
 }
 
 export function getEncryptionKeyHex(): string {
